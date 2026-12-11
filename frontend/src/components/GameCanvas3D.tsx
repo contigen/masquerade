@@ -148,7 +148,7 @@ const GameCanvas3D = React.memo(function GameCanvas3D({
               <div className="text-center space-y-2.5">
                 <div className="flex items-center justify-center gap-3 font-mono text-[10px] tracking-[0.26em] text-cyan-ice/90">
                   <span className="h-px w-8 bg-cyan-ice/40" />
-                  <span>ZAMA FHEVM // SEASON 5</span>
+                  <span>CONFIDENTIAL STEALTH // SEPOLIA</span>
                   <span className="h-px w-8 bg-cyan-ice/40" />
                 </div>
 
@@ -235,10 +235,15 @@ const GameCanvas3D = React.memo(function GameCanvas3D({
                     </span>
                   ) : (
                     <span className="text-emerald-signal/90">
-                      SEPOLIA WALLET LINKED · ZAMA RELAYER READY
+                      SEPOLIA WALLET LINKED · RELAYER READY
                     </span>
                   )}
                 </div>
+
+                <p className="pt-2 border-t border-slate-800/80 text-center font-mono text-[9px] leading-relaxed text-slate-500">
+                  This project is not audited, endorsed or operated by Zama. Use
+                  at your own risk.
+                </p>
               </div>
             </div>
           </div>

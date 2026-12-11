@@ -25,9 +25,9 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "MASQUERADE // Zama fhEVM Crowd-Stealth on Sepolia",
+  title: "MASQUERADE // Confidential Crowd-Stealth on Sepolia",
   description:
-    "Midnight neo-noir 3D isometric crowd-stealth game built on Ethereum Sepolia with Zama fhEVM. Eight identical agents, homomorphic FHE.select routing, private identity decryption.",
+    "Midnight neo-noir 3D isometric crowd-stealth game deployed on Ethereum Sepolia using fhEVM. Eight identical spies, homomorphic FHE.select routing, and private identity decryption.",
 };
 
 export default function RootLayout({
