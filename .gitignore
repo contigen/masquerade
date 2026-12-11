@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Hardhat
+contracts/cache/
+contracts/artifacts/
+contracts/typechain-types/
+contracts/fhevmTemp/
+
+# Next.js
+frontend/.next/
+frontend/out/
+frontend/build/
+frontend/public/wasm/
+
+# Environment
+.env
+.env.local
+.env*.local
+
+# Misc
+.DS_Store
+*.log
+*.tsbuildinfo
