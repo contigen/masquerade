@@ -222,6 +222,7 @@ export default function MasqueradePage() {
         pendingTagTargetId={pendingTagTargetId}
         contractReady={game.contractReady}
         isConnected={game.isConnected}
+        isWrongNetwork={game.isWrongNetwork}
         onMove={handleMove}
         onHack={handleHack}
         onTag={handleSelectTagTarget}

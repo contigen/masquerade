@@ -281,6 +281,211 @@ describe("Masquerade (Zama fhEVM)", function () {
     }
   });
 
+  it("allows an authorized session key to submit and resolve a turn, but rejects replay", async function () {
+    const sessionKey = ethers.Wallet.createRandom();
+    await (
+      await masquerade.connect(player).startMatchWithSessionKey(sessionKey.address)
+    ).wait();
+    const matchId = await masquerade.latestMatchId(player.address);
+    expect(await masquerade.matchSessionKey(matchId)).to.equal(sessionKey.address);
+    const enc = await encryptTurn(observer, DIR_RIGHT, ACTION_MOVE, 0);
+    const domain = {
+      name: "Masquerade",
+      version: "1",
+      chainId: (await ethers.provider.getNetwork()).chainId,
+      verifyingContract: contractAddress,
+    };
+    const turnSignature = await sessionKey.signTypedData(
+      domain,
+      {
+        TurnSubmission: [
+          { name: "matchId", type: "uint256" },
+          { name: "turn", type: "uint8" },
+          { name: "encDir", type: "bytes32" },
+          { name: "encAction", type: "bytes32" },
+          { name: "encTargetId", type: "bytes32" },
+          { name: "inputProofHash", type: "bytes32" },
+        ],
+      },
+      {
+        matchId,
+        turn: 1,
+        encDir: enc.handles[0],
+        encAction: enc.handles[1],
+        encTargetId: enc.handles[2],
+        inputProofHash: ethers.keccak256(enc.inputProof),
+      }
+    );
+
+    await (
+      await masquerade
+        .connect(observer)
+        .submitTurnWithSessionKey(
+          matchId,
+          enc.handles[0],
+          enc.handles[1],
+          enc.handles[2],
+          enc.inputProof,
+          turnSignature
+        )
+    ).wait();
+
+    const [, , pendingHandles] = await masquerade.getMatchCiphertexts(matchId);
+    const decrypted = await fhevm.publicDecrypt(Array.from(pendingHandles));
+    const resolveSignature = await sessionKey.signTypedData(
+      domain,
+      {
+        TurnResolution: [
+          { name: "matchId", type: "uint256" },
+          { name: "turn", type: "uint8" },
+          { name: "clearValuesHash", type: "bytes32" },
+          { name: "decryptionProofHash", type: "bytes32" },
+        ],
+      },
+      {
+        matchId,
+        turn: 1,
+        clearValuesHash: ethers.keccak256(decrypted.abiEncodedClearValues),
+        decryptionProofHash: ethers.keccak256(decrypted.decryptionProof),
+      }
+    );
+
+    await (
+      await masquerade
+        .connect(observer)
+        .resolveTurnWithSessionKey(
+          matchId,
+          decrypted.abiEncodedClearValues,
+          decrypted.decryptionProof,
+          resolveSignature
+        )
+    ).wait();
+
+    expect((await masquerade.getMatch(matchId)).turn).to.equal(2);
+    await expect(
+      masquerade
+        .connect(observer)
+        .submitTurnWithSessionKey(
+          matchId,
+          enc.handles[0],
+          enc.handles[1],
+          enc.handles[2],
+          enc.inputProof,
+          turnSignature
+        )
+    ).to.be.revertedWithCustomError(masquerade, "InvalidSessionSignature");
+  });
+
+  it("allows the session key to finalize a KMS-verified reveal", async function () {
+    const sessionKey = ethers.Wallet.createRandom();
+    await (
+      await masquerade.connect(player).startMatchWithSessionKey(sessionKey.address)
+    ).wait();
+    const matchId = await masquerade.latestMatchId(player.address);
+    const domain = {
+      name: "Masquerade",
+      version: "1",
+      chainId: (await ethers.provider.getNetwork()).chainId,
+      verifyingContract: contractAddress,
+    };
+    const enc = await encryptTurn(observer, DIR_STAY, ACTION_TAG, 0);
+    const turnSignature = await sessionKey.signTypedData(
+      domain,
+      {
+        TurnSubmission: [
+          { name: "matchId", type: "uint256" },
+          { name: "turn", type: "uint8" },
+          { name: "encDir", type: "bytes32" },
+          { name: "encAction", type: "bytes32" },
+          { name: "encTargetId", type: "bytes32" },
+          { name: "inputProofHash", type: "bytes32" },
+        ],
+      },
+      {
+        matchId,
+        turn: 1,
+        encDir: enc.handles[0],
+        encAction: enc.handles[1],
+        encTargetId: enc.handles[2],
+        inputProofHash: ethers.keccak256(enc.inputProof),
+      }
+    );
+    await (
+      await masquerade
+        .connect(observer)
+        .submitTurnWithSessionKey(
+          matchId,
+          enc.handles[0],
+          enc.handles[1],
+          enc.handles[2],
+          enc.inputProof,
+          turnSignature
+        )
+    ).wait();
+
+    const [, , pendingHandles] = await masquerade.getMatchCiphertexts(matchId);
+    const turnResult = await fhevm.publicDecrypt(Array.from(pendingHandles));
+    const turnResolutionSignature = await sessionKey.signTypedData(
+      domain,
+      {
+        TurnResolution: [
+          { name: "matchId", type: "uint256" },
+          { name: "turn", type: "uint8" },
+          { name: "clearValuesHash", type: "bytes32" },
+          { name: "decryptionProofHash", type: "bytes32" },
+        ],
+      },
+      {
+        matchId,
+        turn: 1,
+        clearValuesHash: ethers.keccak256(turnResult.abiEncodedClearValues),
+        decryptionProofHash: ethers.keccak256(turnResult.decryptionProof),
+      }
+    );
+    await (
+      await masquerade
+        .connect(observer)
+        .resolveTurnWithSessionKey(
+          matchId,
+          turnResult.abiEncodedClearValues,
+          turnResult.decryptionProof,
+          turnResolutionSignature
+        )
+    ).wait();
+
+    const [playerHandle, rogueHandle] = await masquerade.getMatchCiphertexts(matchId);
+    const reveal = await fhevm.publicDecrypt([playerHandle, rogueHandle]);
+    const revealSignature = await sessionKey.signTypedData(
+      domain,
+      {
+        FinalizeReveal: [
+          { name: "matchId", type: "uint256" },
+          { name: "turn", type: "uint8" },
+          { name: "clearValuesHash", type: "bytes32" },
+          { name: "decryptionProofHash", type: "bytes32" },
+        ],
+      },
+      {
+        matchId,
+        turn: 1,
+        clearValuesHash: ethers.keccak256(reveal.abiEncodedClearValues),
+        decryptionProofHash: ethers.keccak256(reveal.decryptionProof),
+      }
+    );
+    await (
+      await masquerade
+        .connect(observer)
+        .finalizeRevealWithSessionKey(
+          matchId,
+          reveal.abiEncodedClearValues,
+          reveal.decryptionProof,
+          revealSignature
+        )
+    ).wait();
+
+    expect((await masquerade.getMatch(matchId)).state).to.equal(STATE_COMPLETED);
+  });
+
   it("HACK fails when not adjacent to a terminal, succeeds when adjacent, and 2 hacks trigger PLAYER_HACK_WIN + finalizeReveal", async function () {
     // Retry once only if the random Rogue happens to catch the player mid-route
     let achievedHackWin = false;

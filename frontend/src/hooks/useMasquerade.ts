@@ -3,13 +3,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   useAccount,
-  useChainId,
   usePublicClient,
   useSignTypedData,
   useSwitchChain,
   useWriteContract,
 } from "wagmi";
-import { decodeEventLog } from "viem";
+import { decodeEventLog, keccak256 } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { MASQUERADE_ABI } from "@/lib/abi";
 import {
   CONTRACT_ADDRESS,
@@ -17,6 +17,8 @@ import {
   SEPOLIA_CHAIN_ID,
   isContractConfigured,
 } from "@/lib/constants";
+import { getRelayerAddress, relayTransaction } from "@/lib/relay-client";
+import { SESSION_TYPES, sessionDomain } from "@/lib/session";
 import {
   AGENT_COUNT,
   ActionType,
@@ -44,6 +46,24 @@ export interface CiphertextSnapshot {
   playerHandle: `0x${string}` | null;
   rogueHandle: `0x${string}` | null;
   pendingHandles: `0x${string}`[];
+}
+
+type SessionAccount = ReturnType<typeof privateKeyToAccount>;
+
+function sessionStorageKey(playerAddress: string, matchId: bigint): string {
+  return `masquerade:${CONTRACT_ADDRESS.toLowerCase()}:${playerAddress.toLowerCase()}:${matchId}`;
+}
+
+function readSessionAccount(
+  playerAddress: string,
+  matchId: bigint
+): SessionAccount | null {
+  if (typeof window === "undefined") return null;
+  const privateKey = window.sessionStorage.getItem(
+    sessionStorageKey(playerAddress, matchId)
+  );
+  if (!privateKey || !/^0x[0-9a-f]{64}$/i.test(privateKey)) return null;
+  return privateKeyToAccount(privateKey as `0x${string}`);
 }
 
 export type PlayMode = "onchain" | "sandbox";
@@ -81,12 +101,12 @@ function sleep(ms: number): Promise<void> {
 }
 
 export function useMasquerade() {
-  const { address, isConnected } = useAccount();
-  const chainId = useChainId();
+  const { address, isConnected, chainId } = useAccount();
   const publicClient = usePublicClient({ chainId: SEPOLIA_CHAIN_ID });
   const { writeContractAsync } = useWriteContract();
   const { signTypedDataAsync } = useSignTypedData();
   const { switchChainAsync } = useSwitchChain();
+  const sessionAccountRef = useRef<SessionAccount | null>(null);
 
   const contractReady = isContractConfigured();
   const isWrongNetwork = isConnected && chainId !== SEPOLIA_CHAIN_ID;
@@ -95,6 +115,9 @@ export function useMasquerade() {
 
   const [playMode, setPlayMode] = useState<PlayMode>("onchain");
   const [matchId, setMatchId] = useState<bigint | null>(null);
+  const [relayerAddress, setRelayerAddress] = useState<`0x${string}` | null>(
+    null
+  );
   const [matchState, setMatchState] = useState<MatchState>(MatchState.IDLE);
   const [outcome, setOutcome] = useState<Outcome>(Outcome.NONE);
   const [turn, setTurn] = useState<number>(1);
@@ -202,6 +225,7 @@ export function useMasquerade() {
       return {
         state: stateEnum,
         outcome: outcomeEnum,
+        turn: Number(rawTurn),
         playerHandle,
         rogueHandle,
         pendingHandles: [...pendingHandles] as `0x${string}`[],
@@ -229,6 +253,34 @@ export function useMasquerade() {
         if (cancelled || latest === 0n) return;
         const snapshot = await syncOnchainMatch(latest);
         if (!cancelled && snapshot && snapshot.state !== MatchState.COMPLETED) {
+          const storedSession = readSessionAccount(address, latest);
+          if (storedSession) {
+            const authorizedSessionKey = await publicClient.readContract({
+              address: CONTRACT_ADDRESS,
+              abi: MASQUERADE_ABI,
+              functionName: "matchSessionKey",
+              args: [latest],
+            });
+            if (
+              authorizedSessionKey.toLowerCase() ===
+              storedSession.address.toLowerCase()
+            ) {
+              try {
+                const relayAddress = await getRelayerAddress();
+                if (!cancelled) {
+                  sessionAccountRef.current = storedSession;
+                  setRelayerAddress(relayAddress);
+                }
+              } catch {
+                if (!cancelled) {
+                  sessionAccountRef.current = null;
+                  setErrorBanner(
+                    "Session relay unavailable. Continuing with wallet transactions."
+                  );
+                }
+              }
+            }
+          }
           setMatchId(latest);
           setTelemetry(
             `> RESUMED MATCH #${latest.toString()} // SIGN EIP-712 PERMIT IF IDENTITY LOCKED.`
@@ -254,7 +306,12 @@ export function useMasquerade() {
   ]);
 
   const finalizeRevealOnchain = useCallback(
-    async (id: bigint, pHandle: `0x${string}`, rHandle: `0x${string}`) => {
+    async (
+      id: bigint,
+      currentTurn: number,
+      pHandle: `0x${string}`,
+      rHandle: `0x${string}`
+    ) => {
       if (!publicClient) return;
       setTelemetry(
         "> MATCH ENDED // REQUESTING KMS PUBLIC DECRYPTION OF PLAYER & ROGUE IDENTITIES..."
@@ -262,17 +319,45 @@ export function useMasquerade() {
       const decrypted = await fhevm.publicDecryptHandles([pHandle, rHandle]);
 
       setTelemetry("> VERIFYING KMS SIGNATURES ONCHAIN (FINALIZE_REVEAL)...");
-      const txHash = await writeContractAsync({
-        address: CONTRACT_ADDRESS,
-        abi: MASQUERADE_ABI,
-        functionName: "finalizeReveal",
-        args: [id, decrypted.abiEncodedClearValues, decrypted.decryptionProof],
-      });
+      const sessionAccount = sessionAccountRef.current;
+      let txHash: `0x${string}`;
+      if (sessionAccount && relayerAddress) {
+        const signature = await sessionAccount.signTypedData({
+          domain: sessionDomain(CONTRACT_ADDRESS),
+          types: { FinalizeReveal: SESSION_TYPES.FinalizeReveal },
+          primaryType: "FinalizeReveal",
+          message: {
+            matchId: id,
+            turn: currentTurn,
+            clearValuesHash: keccak256(decrypted.abiEncodedClearValues),
+            decryptionProofHash: keccak256(decrypted.decryptionProof),
+          },
+        });
+        txHash = await relayTransaction("/api/relay/finalize-reveal", {
+          matchId: id.toString(),
+          turn: currentTurn,
+          abiEncodedClearValues: decrypted.abiEncodedClearValues,
+          decryptionProof: decrypted.decryptionProof,
+          signature,
+        });
+      } else {
+        txHash = await writeContractAsync({
+          address: CONTRACT_ADDRESS,
+          abi: MASQUERADE_ABI,
+          functionName: "finalizeReveal",
+          chainId: SEPOLIA_CHAIN_ID,
+          args: [id, decrypted.abiEncodedClearValues, decrypted.decryptionProof],
+        });
+      }
       pushTx("finalizeReveal", txHash);
       await publicClient.waitForTransactionReceipt({ hash: txHash });
 
       const updated = await syncOnchainMatch(id);
       if (updated) {
+        sessionAccountRef.current = null;
+        if (address && typeof window !== "undefined") {
+          window.sessionStorage.removeItem(sessionStorageKey(address, id));
+        }
         const meta = OUTCOME_META[updated.outcome];
         soundEngine.playReveal(meta.won);
         setTelemetry(
@@ -280,7 +365,15 @@ export function useMasquerade() {
         );
       }
     },
-    [publicClient, fhevm, writeContractAsync, pushTx, syncOnchainMatch]
+    [
+      address,
+      publicClient,
+      fhevm,
+      relayerAddress,
+      writeContractAsync,
+      pushTx,
+      syncOnchainMatch,
+    ]
   );
 
   // ---------------------------------------------------------------------------
@@ -304,8 +397,8 @@ export function useMasquerade() {
         await switchChainAsync({ chainId: SEPOLIA_CHAIN_ID });
       } catch {
         setErrorBanner("Please switch your wallet to Ethereum Sepolia.");
-        return;
       }
+      return;
     }
     if (!publicClient) return;
 
@@ -317,13 +410,33 @@ export function useMasquerade() {
     prevHackedCountRef.current = 0;
 
     try {
+      try {
+        await publicClient.readContract({
+          address: CONTRACT_ADDRESS,
+          abi: MASQUERADE_ABI,
+          functionName: "matchSessionKey",
+          args: [0n],
+        });
+      } catch {
+        throw new Error(
+          "The configured Sepolia contract lacks session-key support. Deploy the updated Masquerade contract and update NEXT_PUBLIC_CONTRACT_ADDRESS."
+        );
+      }
+
+      const activeRelayerAddress = await getRelayerAddress();
+      const sessionPrivateKey = generatePrivateKey();
+      const sessionAccount = privateKeyToAccount(sessionPrivateKey);
+      setRelayerAddress(activeRelayerAddress);
+
       setTelemetry("> GENERATING ENCRYPTED IDENTITIES VIA FHE.RANDEUINT8() ON SEPOLIA...");
       soundEngine.playFhePulse();
 
       const txHash = await writeContractAsync({
         address: CONTRACT_ADDRESS,
         abi: MASQUERADE_ABI,
-        functionName: "startMatch",
+        functionName: "startMatchWithSessionKey",
+        args: [sessionAccount.address],
+        chainId: SEPOLIA_CHAIN_ID,
       });
       pushTx("startMatch", txHash);
 
@@ -358,6 +471,17 @@ export function useMasquerade() {
       }
 
       setMatchId(newMatchId);
+      sessionAccountRef.current = sessionAccount;
+      try {
+        window.sessionStorage.setItem(
+          sessionStorageKey(address, newMatchId),
+          sessionPrivateKey
+        );
+      } catch {
+        setErrorBanner(
+          "Session key could not be saved for reload recovery. Keep this tab open."
+        );
+      }
       const snapshot = await syncOnchainMatch(newMatchId);
       const resolvedPlayerHandle = playerHandle ?? snapshot?.playerHandle ?? null;
 
@@ -437,6 +561,8 @@ export function useMasquerade() {
   // ---------------------------------------------------------------------------
   const startSandboxMatch = useCallback(async () => {
     setErrorBanner(null);
+    sessionAccountRef.current = null;
+    setRelayerAddress(null);
     setPlayMode("sandbox");
     setIsProcessing(true);
     setRevealedPlayerId(null);
@@ -596,13 +722,18 @@ export function useMasquerade() {
       }
 
       try {
+        const sessionAccount = sessionAccountRef.current;
+        const useSessionRelay = Boolean(sessionAccount && relayerAddress);
+        const encryptedInputOwner = useSessionRelay
+          ? relayerAddress!
+          : address;
         soundEngine.playFhePulse();
         setTelemetry(
           "> ENCRYPTING DIRECTION & ACTION WITH ZAMA TFHE (CREATE_ENCRYPTED_INPUT)..."
         );
         const enc = await fhevm.encryptTurn(
           CONTRACT_ADDRESS,
-          address,
+          encryptedInputOwner,
           dir,
           action,
           targetId
@@ -611,18 +742,45 @@ export function useMasquerade() {
         setTelemetry(
           "> SUBMITTING CIPHERTEXTS // ROUTING 8 AGENTS VIA FHE.SELECT ON SEPOLIA..."
         );
-        const submitHash = await writeContractAsync({
-          address: CONTRACT_ADDRESS,
-          abi: MASQUERADE_ABI,
-          functionName: "submitTurn",
-          args: [
-            matchId,
-            enc.encDir,
-            enc.encAction,
-            enc.encTargetId,
-            enc.inputProof,
-          ],
-        });
+        let submitHash: `0x${string}`;
+        if (useSessionRelay && sessionAccount) {
+          const signature = await sessionAccount.signTypedData({
+            domain: sessionDomain(CONTRACT_ADDRESS),
+            types: { TurnSubmission: SESSION_TYPES.TurnSubmission },
+            primaryType: "TurnSubmission",
+            message: {
+              matchId,
+              turn,
+              encDir: enc.encDir,
+              encAction: enc.encAction,
+              encTargetId: enc.encTargetId,
+              inputProofHash: keccak256(enc.inputProof),
+            },
+          });
+          submitHash = await relayTransaction("/api/relay/submit-turn", {
+            matchId: matchId.toString(),
+            turn,
+            encDir: enc.encDir,
+            encAction: enc.encAction,
+            encTargetId: enc.encTargetId,
+            inputProof: enc.inputProof,
+            signature,
+          });
+        } else {
+          submitHash = await writeContractAsync({
+            address: CONTRACT_ADDRESS,
+            abi: MASQUERADE_ABI,
+            functionName: "submitTurn",
+            chainId: SEPOLIA_CHAIN_ID,
+            args: [
+              matchId,
+              enc.encDir,
+              enc.encAction,
+              enc.encTargetId,
+              enc.inputProof,
+            ],
+          });
+        }
         pushTx(`submitTurn (T${turn})`, submitHash);
         await publicClient.waitForTransactionReceipt({ hash: submitHash });
 
@@ -639,16 +797,39 @@ export function useMasquerade() {
         setTelemetry(
           "> VERIFYING KMS SIGNATURES ONCHAIN (FHE.CHECKSIGNATURES -> RESOLVE_TURN)..."
         );
-        const resolveHash = await writeContractAsync({
-          address: CONTRACT_ADDRESS,
-          abi: MASQUERADE_ABI,
-          functionName: "resolveTurn",
-          args: [
-            matchId,
-            decrypted.abiEncodedClearValues,
-            decrypted.decryptionProof,
-          ],
-        });
+        let resolveHash: `0x${string}`;
+        if (useSessionRelay && sessionAccount) {
+          const signature = await sessionAccount.signTypedData({
+            domain: sessionDomain(CONTRACT_ADDRESS),
+            types: { TurnResolution: SESSION_TYPES.TurnResolution },
+            primaryType: "TurnResolution",
+            message: {
+              matchId,
+              turn,
+              clearValuesHash: keccak256(decrypted.abiEncodedClearValues),
+              decryptionProofHash: keccak256(decrypted.decryptionProof),
+            },
+          });
+          resolveHash = await relayTransaction("/api/relay/resolve-turn", {
+            matchId: matchId.toString(),
+            turn,
+            abiEncodedClearValues: decrypted.abiEncodedClearValues,
+            decryptionProof: decrypted.decryptionProof,
+            signature,
+          });
+        } else {
+          resolveHash = await writeContractAsync({
+            address: CONTRACT_ADDRESS,
+            abi: MASQUERADE_ABI,
+            functionName: "resolveTurn",
+            chainId: SEPOLIA_CHAIN_ID,
+            args: [
+              matchId,
+              decrypted.abiEncodedClearValues,
+              decrypted.decryptionProof,
+            ],
+          });
+        }
         pushTx(`resolveTurn (T${turn})`, resolveHash);
         await publicClient.waitForTransactionReceipt({ hash: resolveHash });
 
@@ -657,6 +838,7 @@ export function useMasquerade() {
         if (postSnapshot && postSnapshot.state === MatchState.AWAITING_REVEAL) {
           await finalizeRevealOnchain(
             matchId,
+            postSnapshot.turn,
             postSnapshot.playerHandle,
             postSnapshot.rogueHandle
           );
@@ -689,6 +871,7 @@ export function useMasquerade() {
       publicClient,
       matchId,
       fhevm,
+      relayerAddress,
       writeContractAsync,
       pushTx,
       syncOnchainMatch,
@@ -715,16 +898,40 @@ export function useMasquerade() {
       if (snap.state === MatchState.AWAITING_TURN_RESOLVE) {
         setTelemetry("> RESUMING KMS PUBLIC DECRYPTION FOR PENDING TURN...");
         const decrypted = await fhevm.publicDecryptHandles(snap.pendingHandles);
-        const resolveHash = await writeContractAsync({
-          address: CONTRACT_ADDRESS,
-          abi: MASQUERADE_ABI,
-          functionName: "resolveTurn",
-          args: [
-            matchId,
-            decrypted.abiEncodedClearValues,
-            decrypted.decryptionProof,
-          ],
-        });
+        const sessionAccount = sessionAccountRef.current;
+        let resolveHash: `0x${string}`;
+        if (sessionAccount && relayerAddress) {
+          const signature = await sessionAccount.signTypedData({
+            domain: sessionDomain(CONTRACT_ADDRESS),
+            types: { TurnResolution: SESSION_TYPES.TurnResolution },
+            primaryType: "TurnResolution",
+            message: {
+              matchId,
+              turn: snap.turn,
+              clearValuesHash: keccak256(decrypted.abiEncodedClearValues),
+              decryptionProofHash: keccak256(decrypted.decryptionProof),
+            },
+          });
+          resolveHash = await relayTransaction("/api/relay/resolve-turn", {
+            matchId: matchId.toString(),
+            turn: snap.turn,
+            abiEncodedClearValues: decrypted.abiEncodedClearValues,
+            decryptionProof: decrypted.decryptionProof,
+            signature,
+          });
+        } else {
+          resolveHash = await writeContractAsync({
+            address: CONTRACT_ADDRESS,
+            abi: MASQUERADE_ABI,
+            functionName: "resolveTurn",
+            chainId: SEPOLIA_CHAIN_ID,
+            args: [
+              matchId,
+              decrypted.abiEncodedClearValues,
+              decrypted.decryptionProof,
+            ],
+          });
+        }
         pushTx(`resolveTurn (resume)`, resolveHash);
         await publicClient.waitForTransactionReceipt({ hash: resolveHash });
 
@@ -732,12 +939,18 @@ export function useMasquerade() {
         if (postSnap && postSnap.state === MatchState.AWAITING_REVEAL) {
           await finalizeRevealOnchain(
             matchId,
+            postSnap.turn,
             postSnap.playerHandle,
             postSnap.rogueHandle
           );
         }
       } else if (snap.state === MatchState.AWAITING_REVEAL) {
-        await finalizeRevealOnchain(matchId, snap.playerHandle, snap.rogueHandle);
+        await finalizeRevealOnchain(
+          matchId,
+          snap.turn,
+          snap.playerHandle,
+          snap.rogueHandle
+        );
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to resume step";
@@ -752,12 +965,23 @@ export function useMasquerade() {
     isProcessing,
     syncOnchainMatch,
     fhevm,
+    relayerAddress,
     writeContractAsync,
     pushTx,
     finalizeRevealOnchain,
   ]);
 
   const resetToIdle = useCallback(() => {
+    sessionAccountRef.current = null;
+    setRelayerAddress(null);
+    let cleanupFailed = false;
+    if (address && matchId !== null && typeof window !== "undefined") {
+      try {
+        window.sessionStorage.removeItem(sessionStorageKey(address, matchId));
+      } catch {
+        cleanupFailed = true;
+      }
+    }
     setMatchId(null);
     setMatchState(MatchState.IDLE);
     setOutcome(Outcome.NONE);
@@ -769,9 +993,11 @@ export function useMasquerade() {
     setRevealedPlayerId(null);
     setRevealedRogueId(null);
     setCiphertexts({ playerHandle: null, rogueHandle: null, pendingHandles: [] });
-    setErrorBanner(null);
+    setErrorBanner(
+      cleanupFailed ? "Could not clear the temporary match session key." : null
+    );
     prevHackedCountRef.current = 0;
-  }, []);
+  }, [address, matchId]);
 
   return {
     playMode,

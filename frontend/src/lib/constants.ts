@@ -2,7 +2,9 @@ import { Outcome } from "@/engine/types";
 
 export const SEPOLIA_CHAIN_ID = 11155111;
 
-export const DEFAULT_CONTRACT_ADDRESS = "0x7bD80a9857d7dfDD849829A755F1c55fEa298009" as const;
+export const DEFAULT_CONTRACT_ADDRESS = "0x94FE47cE974afd40AF989d82a11598C1449311Ac" as const;
+
+const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 
 export const CONTRACT_ADDRESS = (process.env.NEXT_PUBLIC_CONTRACT_ADDRESS ||
   DEFAULT_CONTRACT_ADDRESS) as `0x${string}`;
@@ -16,7 +18,7 @@ export const SEPOLIA_ETHERSCAN_BASE = "https://sepolia.etherscan.io";
 export function isContractConfigured(): boolean {
   return (
     /^0x[a-fA-F0-9]{40}$/.test(CONTRACT_ADDRESS) &&
-    CONTRACT_ADDRESS !== DEFAULT_CONTRACT_ADDRESS
+    CONTRACT_ADDRESS.toLowerCase() !== ZERO_ADDRESS
   );
 }
 

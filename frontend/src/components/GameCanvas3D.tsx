@@ -32,6 +32,7 @@ export interface GameCanvas3DProps {
   pendingTagTargetId: number | null;
   contractReady: boolean;
   isConnected: boolean;
+  isWrongNetwork: boolean;
   onMove: (dir: Direction) => void;
   onHack: () => void;
   onTag: (agentId: number) => void;
@@ -57,6 +58,7 @@ const GameCanvas3D = React.memo(function GameCanvas3D({
   pendingTagTargetId,
   contractReady,
   isConnected,
+  isWrongNetwork,
   onMove,
   onHack,
   onTag,
@@ -211,6 +213,8 @@ const GameCanvas3D = React.memo(function GameCanvas3D({
                   <span>
                     {isProcessing
                       ? "SAMPLING FHE IDENTITIES..."
+                      : isWrongNetwork
+                      ? "SWITCH WALLET TO SEPOLIA"
                       : "ENTER PLAZA // SEPOLIA"}
                   </span>
                 </button>
@@ -232,6 +236,10 @@ const GameCanvas3D = React.memo(function GameCanvas3D({
                   ) : !isConnected ? (
                     <span className="text-slate-400">
                       CONNECT SEPOLIA WALLET IN TOP-RIGHT FOR ONCHAIN PLAY
+                    </span>
+                  ) : isWrongNetwork ? (
+                    <span className="text-crimson-rogue">
+                      WRONG NETWORK · SWITCH TO ETHEREUM SEPOLIA
                     </span>
                   ) : (
                     <span className="text-emerald-signal/90">

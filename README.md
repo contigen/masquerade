@@ -8,9 +8,11 @@
 
 ## Live Deployment (Ethereum Sepolia)
 
-- **Smart Contract (`Masquerade.sol`):** [`0x7bD80a9857d7dfDD849829A755F1c55fEa298009`](https://sepolia.etherscan.io/address/0x7bD80a9857d7dfDD849829A755F1c55fEa298009)
+- **Smart Contract (`Masquerade.sol`):** [`0x94FE47cE974afd40AF989d82a11598C1449311Ac`](https://sepolia.etherscan.io/address/0x94FE47cE974afd40AF989d82a11598C1449311Ac)
 - **Confidential Protocol ID:** `10001` (Ethereum Sepolia fhEVM Coprocessor)
 - **Network:** Ethereum Sepolia (`chainId: 11155111`)
+
+The session-key-enabled contract is deployed. Configure the frontend relayer as described below before starting relayed live matches.
 
 ---
 
@@ -52,9 +54,11 @@ With **fhEVM**, Masquerade preserves full onchain stealth while keeping every tu
 
 ---
 
-## 3. Verified Live Sepolia E2E Match Receipt
+## 3. Previous Live Sepolia E2E Match Receipt
 
-A full live match (Match `#1`) was executed end-to-end on Ethereum Sepolia against `0x7bD80a9857d7dfDD849829A755F1c55fEa298009` with real Zama KMS decryption proofs:
+The following receipt documents the predecessor deployment at `0x7bD80a9857d7dfDD849829A755F1c55fEa298009`. The session-key-enabled contract is newly deployed and still needs a browser E2E match.
+
+A full live match (Match `#1`) was executed end-to-end on Ethereum Sepolia against the predecessor contract with real Zama KMS decryption proofs:
 
 1. `startMatch()` — [`0x6dbe1d61...cee658c`](https://sepolia.etherscan.io/tx/0x6dbe1d61919c8f61f4705f19fea213d8611fe8424293424812e0ec321cee658c) (locally decrypted `playerAgentId = 7` via EIP-712 `userDecrypt`)
 2. Turn 1 `submitTurn(MOVE UP)` — [`0x9e73e623...59cf961`](https://sepolia.etherscan.io/tx/0x9e73e623b60edb857d1adefb10de14b2499e1f98fb2d466f5233eaf3a59cf961)
@@ -97,7 +101,13 @@ masquerade/
 
 - **Optimized 3D Isometric Rooftop Plaza:** Built with Three.js + React Three Fiber (`InstancedMesh` skyline & wet-stone tiles, pooled spy/kiosk GPU buffers, zero-recompile persistent dynamic lighting, soft PCF shadows, Bloom & Vignette post-processing, 180-streak 3D rain, and diegetic FHE laser sweep).
 - **Procedural Web Audio:** Zero external MP3s — footsteps, FHE sonar pulse, terminal hack arpeggio, and reveal chords synthesized live via `AudioContext`.
-- **Dual Mode UX:** Play live on **Ethereum Sepolia** with one wallet, or try **Local Sandbox** instantly with zero wallet setup.
+- **Dual Mode UX:** Play live on **Ethereum Sepolia** with a session-key relayer, or try **Local Sandbox** instantly with zero wallet setup.
+
+### Session-Key Live Execution
+
+Starting a live match still requires a wallet transaction and one EIP-712 identity-decryption signature. The start transaction authorizes a random, match-scoped session key; that key signs encrypted turns locally while a server-side relayer submits the turn, KMS resolution, and reveal transactions. Moves do not require MetaMask transaction confirmations.
+
+Configure `RELAYER_PRIVATE_KEY` in the frontend server environment (for example, Vercel Environment Variables) and fund its address with Sepolia ETH. This key is server-only: never use a `NEXT_PUBLIC_` prefix or commit its value. The temporary session key is stored in the browser tab's `sessionStorage` to support reload recovery during the match.
 
 ---
 
@@ -134,10 +144,11 @@ NODE_OPTIONS=--dns-result-order=ipv4first npm run deploy:sepolia
 ```bash
 cd frontend
 npm install
+cp .env.example .env.local
 npm run dev
 ```
 
-Open `http://localhost:3000`. The live Sepolia contract address (`0x7bD80a9857d7dfDD849829A755F1c55fEa298009`) is configured by default in [frontend/src/lib/constants.ts](file:///Users/macbook/Desktop/code/masquerade/frontend/src/lib/constants.ts).
+Open `http://localhost:3000`. The current session-key contract address (`0x94FE47cE974afd40AF989d82a11598C1449311Ac`) is configured by default in [frontend/src/lib/constants.ts](file:///Users/macbook/Desktop/code/masquerade/frontend/src/lib/constants.ts).
 
 ---
 

@@ -252,6 +252,7 @@ export const MasqueradeScene = memo(function MasqueradeScene({
 
   return (
     <Canvas
+      frameloop={isProcessing ? "demand" : "always"}
       shadows="percentage"
       dpr={[1, 1.5]}
       gl={{

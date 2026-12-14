@@ -49,15 +49,9 @@ async function loadFhevmInstance(): Promise<FhevmInstance> {
       kmsParams: "/wasm/kms_lib_bg.wasm",
     });
 
-    const ethProvider =
-      typeof window !== "undefined" &&
-      (window as unknown as { ethereum?: unknown }).ethereum
-        ? (window as unknown as { ethereum: unknown }).ethereum
-        : SEPOLIA_RPC_URL;
-
     const instance = await sdk.createInstance({
       ...sdk.SepoliaConfig,
-      network: ethProvider as Parameters<typeof sdk.createInstance>[0]["network"],
+      network: SEPOLIA_RPC_URL,
     });
 
     return instance;

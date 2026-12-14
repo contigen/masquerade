@@ -263,7 +263,18 @@ export const HudBar = memo(function HudBar({
               onClick={handleWalletClick}
               disabled={isConnecting}
               title={
-                isConnected ? "Disconnect wallet" : "Connect Sepolia wallet"
+                isWrongNetwork
+                  ? "Switch wallet to Ethereum Sepolia"
+                  : isConnected
+                  ? "Disconnect wallet"
+                  : "Connect Sepolia wallet"
+              }
+              aria-label={
+                isWrongNetwork
+                  ? "Switch wallet to Ethereum Sepolia"
+                  : isConnected
+                  ? "Disconnect wallet"
+                  : "Connect Sepolia wallet"
               }
               className={`px-3.5 flex items-center gap-2 font-mono text-[11px] font-semibold tracking-wider transition-colors ${
                 isWrongNetwork
@@ -276,7 +287,7 @@ export const HudBar = memo(function HudBar({
               {isWrongNetwork ? (
                 <>
                   <AlertTriangle className="w-3.5 h-3.5" />
-                  <span>SEPOLIA</span>
+                  <span>SWITCH</span>
                 </>
               ) : isConnected && address ? (
                 <>

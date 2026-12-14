@@ -85,6 +85,7 @@ contract Masquerade is ZamaEthereumConfig {
 
     struct Match {
         address player;
+        address sessionKey;
         MatchState state;
         Outcome outcome;
         uint8 turn; // 1 to 8
@@ -112,6 +113,20 @@ contract Masquerade is ZamaEthereumConfig {
     uint256 public nextMatchId = 1;
     mapping(uint256 => Match) private _matches;
     mapping(address => uint256) public latestMatchId;
+    mapping(uint256 => address) public matchSessionKey;
+
+    bytes32 private constant EIP712_DOMAIN_TYPEHASH =
+        keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
+    bytes32 private constant SESSION_NAME_HASH = keccak256("Masquerade");
+    bytes32 private constant SESSION_VERSION_HASH = keccak256("1");
+    bytes32 private constant TURN_SUBMISSION_TYPEHASH =
+        keccak256("TurnSubmission(uint256 matchId,uint8 turn,bytes32 encDir,bytes32 encAction,bytes32 encTargetId,bytes32 inputProofHash)");
+    bytes32 private constant TURN_RESOLUTION_TYPEHASH =
+        keccak256("TurnResolution(uint256 matchId,uint8 turn,bytes32 clearValuesHash,bytes32 decryptionProofHash)");
+    bytes32 private constant FINALIZE_REVEAL_TYPEHASH =
+        keccak256("FinalizeReveal(uint256 matchId,uint8 turn,bytes32 clearValuesHash,bytes32 decryptionProofHash)");
+    uint256 private constant SECP256K1_HALF_ORDER =
+        0x7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0;
 
     // -------------------------------------------------------------------------
     // Events
@@ -123,6 +138,7 @@ contract Masquerade is ZamaEthereumConfig {
         bytes32 playerHandle,
         bytes32 rogueHandle
     );
+    event SessionKeyAuthorized(uint256 indexed matchId, address indexed sessionKey);
 
     event TurnSubmitted(
         uint256 indexed matchId,
@@ -159,6 +175,8 @@ contract Masquerade is ZamaEthereumConfig {
     error MatchNotFound();
     error NotMatchPlayer();
     error InvalidMatchState(MatchState expected, MatchState actual);
+    error InvalidSessionKey();
+    error InvalidSessionSignature();
 
     // -------------------------------------------------------------------------
     // External Lifecycle
@@ -169,10 +187,25 @@ contract Masquerade is ZamaEthereumConfig {
      * @return matchId The newly created match identifier.
      */
     function startMatch() external returns (uint256 matchId) {
+        return _startMatch(address(0));
+    }
+
+    /**
+     * @notice Starts a match with an ephemeral key authorized to submit turns.
+     *         The player authorizes this key in the start transaction.
+     */
+    function startMatchWithSessionKey(address sessionKey) external returns (uint256 matchId) {
+        if (sessionKey == address(0) || sessionKey == msg.sender) revert InvalidSessionKey();
+        return _startMatch(sessionKey);
+    }
+
+    function _startMatch(address sessionKey) internal returns (uint256 matchId) {
         matchId = nextMatchId++;
         Match storage m = _matches[matchId];
 
         m.player = msg.sender;
+        m.sessionKey = sessionKey;
+        matchSessionKey[matchId] = sessionKey;
         m.state = MatchState.ACTIVE;
         m.outcome = Outcome.NONE;
         m.turn = 1;
@@ -198,6 +231,7 @@ contract Masquerade is ZamaEthereumConfig {
         latestMatchId[msg.sender] = matchId;
 
         emit MatchStarted(matchId, msg.sender, euint8.unwrap(pId), euint8.unwrap(rId));
+        if (sessionKey != address(0)) emit SessionKeyAuthorized(matchId, sessionKey);
     }
 
     /**
@@ -211,9 +245,47 @@ contract Masquerade is ZamaEthereumConfig {
         externalEuint8 encTargetId,
         bytes calldata inputProof
     ) external {
+        _submitTurn(msg.sender, matchId, encDir, encAction, encTargetId, inputProof);
+    }
+
+    function submitTurnWithSessionKey(
+        uint256 matchId,
+        externalEuint8 encDir,
+        externalEuint8 encAction,
+        externalEuint8 encTargetId,
+        bytes calldata inputProof,
+        bytes calldata signature
+    ) external {
         Match storage m = _matches[matchId];
         if (m.player == address(0)) revert MatchNotFound();
-        if (msg.sender != m.player) revert NotMatchPlayer();
+        if (m.sessionKey == address(0)) revert InvalidSessionKey();
+
+        bytes32 structHash = keccak256(
+            abi.encode(
+                TURN_SUBMISSION_TYPEHASH,
+                matchId,
+                m.turn,
+                externalEuint8.unwrap(encDir),
+                externalEuint8.unwrap(encAction),
+                externalEuint8.unwrap(encTargetId),
+                keccak256(inputProof)
+            )
+        );
+        _verifySessionSignature(m.sessionKey, _sessionDigest(structHash), signature);
+        _submitTurn(m.player, matchId, encDir, encAction, encTargetId, inputProof);
+    }
+
+    function _submitTurn(
+        address player,
+        uint256 matchId,
+        externalEuint8 encDir,
+        externalEuint8 encAction,
+        externalEuint8 encTargetId,
+        bytes calldata inputProof
+    ) internal {
+        Match storage m = _matches[matchId];
+        if (m.player == address(0)) revert MatchNotFound();
+        if (player != m.player) revert NotMatchPlayer();
         if (m.state != MatchState.ACTIVE) {
             revert InvalidMatchState(MatchState.ACTIVE, m.state);
         }
@@ -268,6 +340,37 @@ contract Masquerade is ZamaEthereumConfig {
         bytes calldata abiEncodedClearValues,
         bytes calldata decryptionProof
     ) external {
+        _resolveTurn(matchId, abiEncodedClearValues, decryptionProof);
+    }
+
+    function resolveTurnWithSessionKey(
+        uint256 matchId,
+        bytes calldata abiEncodedClearValues,
+        bytes calldata decryptionProof,
+        bytes calldata signature
+    ) external {
+        Match storage m = _matches[matchId];
+        if (m.player == address(0)) revert MatchNotFound();
+        if (m.sessionKey == address(0)) revert InvalidSessionKey();
+
+        bytes32 structHash = keccak256(
+            abi.encode(
+                TURN_RESOLUTION_TYPEHASH,
+                matchId,
+                m.turn,
+                keccak256(abiEncodedClearValues),
+                keccak256(decryptionProof)
+            )
+        );
+        _verifySessionSignature(m.sessionKey, _sessionDigest(structHash), signature);
+        _resolveTurn(matchId, abiEncodedClearValues, decryptionProof);
+    }
+
+    function _resolveTurn(
+        uint256 matchId,
+        bytes calldata abiEncodedClearValues,
+        bytes calldata decryptionProof
+    ) internal {
         Match storage m = _matches[matchId];
         if (m.player == address(0)) revert MatchNotFound();
         if (m.state != MatchState.AWAITING_TURN_RESOLVE) {
@@ -347,6 +450,37 @@ contract Masquerade is ZamaEthereumConfig {
         bytes calldata abiEncodedClearValues,
         bytes calldata decryptionProof
     ) external {
+        _finalizeReveal(matchId, abiEncodedClearValues, decryptionProof);
+    }
+
+    function finalizeRevealWithSessionKey(
+        uint256 matchId,
+        bytes calldata abiEncodedClearValues,
+        bytes calldata decryptionProof,
+        bytes calldata signature
+    ) external {
+        Match storage m = _matches[matchId];
+        if (m.player == address(0)) revert MatchNotFound();
+        if (m.sessionKey == address(0)) revert InvalidSessionKey();
+
+        bytes32 structHash = keccak256(
+            abi.encode(
+                FINALIZE_REVEAL_TYPEHASH,
+                matchId,
+                m.turn,
+                keccak256(abiEncodedClearValues),
+                keccak256(decryptionProof)
+            )
+        );
+        _verifySessionSignature(m.sessionKey, _sessionDigest(structHash), signature);
+        _finalizeReveal(matchId, abiEncodedClearValues, decryptionProof);
+    }
+
+    function _finalizeReveal(
+        uint256 matchId,
+        bytes calldata abiEncodedClearValues,
+        bytes calldata decryptionProof
+    ) internal {
         Match storage m = _matches[matchId];
         if (m.player == address(0)) revert MatchNotFound();
         if (m.state != MatchState.AWAITING_REVEAL) {
@@ -433,6 +567,43 @@ contract Masquerade is ZamaEthereumConfig {
     // -------------------------------------------------------------------------
     // Internal FHE & Movement Helpers
     // -------------------------------------------------------------------------
+
+    function _sessionDigest(bytes32 structHash) internal view returns (bytes32) {
+        bytes32 domainSeparator = keccak256(
+            abi.encode(
+                EIP712_DOMAIN_TYPEHASH,
+                SESSION_NAME_HASH,
+                SESSION_VERSION_HASH,
+                block.chainid,
+                address(this)
+            )
+        );
+        return keccak256(abi.encodePacked("\x19\x01", domainSeparator, structHash));
+    }
+
+    function _verifySessionSignature(
+        address sessionKey,
+        bytes32 digest,
+        bytes calldata signature
+    ) internal pure {
+        if (signature.length != 65) revert InvalidSessionSignature();
+
+        bytes32 r;
+        bytes32 s;
+        uint8 v;
+        assembly {
+            r := calldataload(signature.offset)
+            s := calldataload(add(signature.offset, 32))
+            v := byte(0, calldataload(add(signature.offset, 64)))
+        }
+
+        if (uint256(s) > SECP256K1_HALF_ORDER || (v != 27 && v != 28)) {
+            revert InvalidSessionSignature();
+        }
+        if (ecrecover(digest, v, r, s) != sessionKey) {
+            revert InvalidSessionSignature();
+        }
+    }
 
     function _triggerReveal(uint256 matchId, Outcome outcome) internal {
         Match storage m = _matches[matchId];
