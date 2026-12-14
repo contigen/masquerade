@@ -21,6 +21,7 @@ In **Masquerade**, eight visually identical spies patrol an `8×8` rain-slicked 
 On a transparent blockchain, reading contract storage or transaction calldata would immediately expose which agent is the player, which agent is the Rogue, and which direction the player submitted — destroying the entire crowd-stealth genre.
 
 With **fhEVM**, Masquerade preserves full onchain stealth while keeping every turn verifiable:
+
 - **Encrypted Identities:** `playerAgentId` and `rogueAgentId` (`0..7`, guaranteed distinct) are sampled onchain via `FHE.randEuint8()`.
 - **Strict ACL Isolation:** `FHE.allow(playerAgentId, msg.sender)` lets **only** the player locally decrypt their own spy ID via an EIP-712 permit. `rogueAgentId` uses `FHE.allowThis` only — nobody (not even the player) can decrypt it until match end.
 - **Oblivious 8-Agent Routing (`FHE.select`):** Every turn, your encrypted direction, action (`MOVE`, `HACK`, `TAG`), and optional tag target are routed homomorphically across all 8 agents alongside the encrypted Rogue AI and 6 random NPCs. All 8 agents move simultaneously onchain, so observers cannot distinguish player movement from NPCs.
@@ -30,16 +31,17 @@ With **fhEVM**, Masquerade preserves full onchain stealth while keeping every tu
 
 ## 2. Confidentiality & Fairness Design
 
-| State / Operation | Visibility | Mechanism | Why It Matters |
-| :--- | :--- | :--- | :--- |
-| `playerAgentId` (`euint8`) | Player only (client-side) | `FHE.randEuint8()` + `FHE.allow(pId, player)` + EIP-712 `userDecrypt` | Prevents observers from knowing which spy you control |
-| `rogueAgentId` (`euint8`) | Sealed onchain until reveal | `FHE.rem(pId + (rand % 7 + 1), 8)` + `FHE.allowThis(rId)` only | Guarantees Rogue `!=` Player and prevents cheating via RPC inspection |
-| Turn Input (`dir`, `action`, `targetId`) | Encrypted in calldata | `createEncryptedInput()` + `FHE.fromExternal(enc, inputProof)` | Hides player intent and suspect target from mempool & block explorers |
-| 8-Agent Movement & AI | Homomorphic evaluation | `FHE.select` over `isPlayer` / `isRogue` + encrypted terminal-patrol AI | Routes moves across all 8 agents without leaking index ownership |
-| Turn Settlement (10 handles) | KMS-verified public decrypt | `FHE.makePubliclyDecryptable` + `publicDecrypt` + `FHE.checkSignatures` | Updates public board positions & evaluates Hack/Tag/Catch with cryptographic proof |
-| Post-Match Audit Reveal | KMS-verified reveal | `finalizeReveal` verifies KMS signatures on `[playerAgentId, rogueAgentId]` | Proves the Rogue and Player identities were never rigged after match end |
+| State / Operation                        | Visibility                  | Mechanism                                                                   | Why It Matters                                                                     |
+| :--------------------------------------- | :-------------------------- | :-------------------------------------------------------------------------- | :--------------------------------------------------------------------------------- |
+| `playerAgentId` (`euint8`)               | Player only (client-side)   | `FHE.randEuint8()` + `FHE.allow(pId, player)` + EIP-712 `userDecrypt`       | Prevents observers from knowing which spy you control                              |
+| `rogueAgentId` (`euint8`)                | Sealed onchain until reveal | `FHE.rem(pId + (rand % 7 + 1), 8)` + `FHE.allowThis(rId)` only              | Guarantees Rogue `!=` Player and prevents cheating via RPC inspection              |
+| Turn Input (`dir`, `action`, `targetId`) | Encrypted in calldata       | `createEncryptedInput()` + `FHE.fromExternal(enc, inputProof)`              | Hides player intent and suspect target from mempool & block explorers              |
+| 8-Agent Movement & AI                    | Homomorphic evaluation      | `FHE.select` over `isPlayer` / `isRogue` + encrypted terminal-patrol AI     | Routes moves across all 8 agents without leaking index ownership                   |
+| Turn Settlement (10 handles)             | KMS-verified public decrypt | `FHE.makePubliclyDecryptable` + `publicDecrypt` + `FHE.checkSignatures`     | Updates public board positions & evaluates Hack/Tag/Catch with cryptographic proof |
+| Post-Match Audit Reveal                  | KMS-verified reveal         | `finalizeReveal` verifies KMS signatures on `[playerAgentId, rogueAgentId]` | Proves the Rogue and Player identities were never rigged after match end           |
 
 ### Win & Loss Conditions (8-Turn Window)
+
 - **Player Wins:**
   - Breach **2 of the 4 Data Terminals** at `(1,1)`, `(6,1)`, `(1,6)`, `(6,6)` (stand adjacent + `HACK`), **OR**
   - Deduce and **Tag the Rogue Agent** (single irreversible shot).
@@ -92,6 +94,7 @@ masquerade/
 ```
 
 ### Frontend Highlights
+
 - **Optimized 3D Isometric Rooftop Plaza:** Built with Three.js + React Three Fiber (`InstancedMesh` skyline & wet-stone tiles, pooled spy/kiosk GPU buffers, zero-recompile persistent dynamic lighting, soft PCF shadows, Bloom & Vignette post-processing, 180-streak 3D rain, and diegetic FHE laser sweep).
 - **Procedural Web Audio:** Zero external MP3s — footsteps, FHE sonar pulse, terminal hack arpeggio, and reveal chords synthesized live via `AudioContext`.
 - **Dual Mode UX:** Play live on **Ethereum Sepolia** with one wallet, or try **Local Sandbox** instantly with zero wallet setup.
@@ -110,6 +113,7 @@ npx hardhat test
 ```
 
 All 6 Hardhat fhEVM tests verify:
+
 - Distinct encrypted `playerAgentId` & `rogueAgentId` with strict ACL enforcement
 - Homomorphic `FHE.select` turn routing & central pillar collision clamping
 - Terminal hack adjacency checks & 2-hack victory
@@ -139,14 +143,14 @@ Open `http://localhost:3000`. The live Sepolia contract address (`0x7bD80a9857d7
 
 ## 6. Controls
 
-| Action | Mouse / Click | Keyboard |
-| :--- | :--- | :--- |
-| Move | Click any glowing adjacent tile | `W / A / S / D` or Arrow Keys |
-| Stay / Blend In | Click your current tile | `Space` |
-| Hack Terminal | Click adjacent amber Data Terminal | `E` |
-| Tag Suspect | Click adjacent spy or select `TAG` mode | `Esc` to abort target lock |
-| Blockchain View | Toggle `BLOCKCHAIN VIEW` in top-right HUD | `B` |
+| Action          | Mouse / Click                             | Keyboard                      |
+| :-------------- | :---------------------------------------- | :---------------------------- |
+| Move            | Click any glowing adjacent tile           | `W / A / S / D` or Arrow Keys |
+| Stay / Blend In | Click your current tile                   | `Space`                       |
+| Hack Terminal   | Click adjacent amber Data Terminal        | `E`                           |
+| Tag Suspect     | Click adjacent spy or select `TAG` mode   | `Esc` to abort target lock    |
+| Blockchain View | Toggle `BLOCKCHAIN VIEW` in top-right HUD | `B`                           |
 
 ---
 
-*This project is not audited, endorsed or operated by Zama. Use at your own risk.*
+_This project is not audited, endorsed or operated by Zama. Use at your own risk._
